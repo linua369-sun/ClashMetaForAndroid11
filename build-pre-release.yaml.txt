@@ -59,28 +59,39 @@ jobs:
           echo "custom.application.id=com.utilhub.netribts" >> local.properties
           echo "remove.suffix=true" >> local.properties
 
-          # 2. 自动替换应用名称与极简 Material 3 安卓图标
+          # 2. 自动替换应用名称（任意属性顺序 + 全文兜底）与全套极简 Material 3 图标
           python3 - << 'PYEOF'
           import os, re, glob, subprocess
 
           APP_NAME = "NetSync"
 
-          # --- 替换全模块、多语言 strings.xml 中的应用名（含 alpha / meta 变体后缀） ---
+          # --- 1) 替换全模块、多语言 strings.xml 中的应用名 ---
+          name_hits = 0
           for path in glob.glob("**/res/values*/strings.xml", recursive=True):
               with open(path, "r", encoding="utf-8") as f:
                   content = f.read()
+              # 规则 A：匹配所有 launch_name* / application_name*（允许 name= 前存在 translatable="false" 等属性）
               new_content = re.sub(
-                  r'(<string\s+name="(?:launch_name|application_name)[a-zA-Z0-9_]*"[^>]*>).*?(</string>)',
+                  r'(<string\b[^>]*\bname="(?:launch_name|application_name)[^"]*"[^>]*>).*?(</string>)',
                   rf'\g<1>{APP_NAME}\g<2>',
                   content,
                   flags=re.DOTALL,
               )
+              # 规则 B：兜底替换任何文本值包含 "Clash Meta" 的字符串条目
+              new_content = re.sub(
+                  r'(<string\b[^>]*>)[^<]*Clash\s*Meta[^<]*(</string>)',
+                  rf'\g<1>{APP_NAME}\g<2>',
+                  new_content,
+                  flags=re.IGNORECASE,
+              )
               if new_content != content:
                   with open(path, "w", encoding="utf-8") as f:
                       f.write(new_content)
-                  print(f"Updated app name in: {path}")
+                  name_hits += 1
+                  print(f"[AppName] Updated: {path}")
+          print(f"[AppName] Total strings.xml updated: {name_hits}")
 
-          # --- 极简 Material 3 矢量前景（适配 Android 8+ 自适应图标 & Android 13+ 莫奈主题图标） ---
+          # --- 2) 极简 Material 3 矢量资源定义 ---
           fg_xml = """<?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="108dp"
@@ -125,7 +136,6 @@ jobs:
           </adaptive-icon>
           """
 
-          # 软件内部首页与“关于”弹窗用的彩色圆形矢量图标（白底/深底均清晰可见）
           inapp_logo_xml = """<?xml version="1.0" encoding="utf-8"?>
           <vector xmlns:android="http://schemas.android.com/apk/res/android"
               android:width="48dp"
@@ -177,20 +187,22 @@ jobs:
           </vector>
           """
 
-          # 写入自定义矢量资源到 app/src/main/res
+          def clean_xml(s):
+              return "\n".join(line.lstrip() for line in s.strip().splitlines()) + "\n"
+
+          # --- 3) 写入桌面自适应图标 ---
           os.makedirs("app/src/main/res/drawable", exist_ok=True)
           os.makedirs("app/src/main/res/mipmap-anydpi-v26", exist_ok=True)
           with open("app/src/main/res/drawable/ic_custom_launcher_fg.xml", "w", encoding="utf-8") as f:
-              f.write("\n".join(line.lstrip() for line in fg_xml.strip().splitlines()) + "\n")
+              f.write(clean_xml(fg_xml))
           with open("app/src/main/res/drawable/ic_custom_launcher_bg.xml", "w", encoding="utf-8") as f:
-              f.write("\n".join(line.lstrip() for line in bg_xml.strip().splitlines()) + "\n")
+              f.write(clean_xml(bg_xml))
 
-          clean_adaptive = "\n".join(line.lstrip() for line in adaptive_xml.strip().splitlines()) + "\n"
+          clean_adaptive = clean_xml(adaptive_xml)
           for name in ("ic_launcher.xml", "ic_launcher_round.xml"):
               with open(f"app/src/main/res/mipmap-anydpi-v26/{name}", "w", encoding="utf-8") as f:
                   f.write(clean_adaptive)
 
-          # 同步覆盖 alpha 等变体目录中的自适应图标，防止变体资源盖掉主图标
           for flavor_dir in glob.glob("app/src/*/res/mipmap-anydpi-v26"):
               if "app/src/main/" in flavor_dir:
                   continue
@@ -199,24 +211,41 @@ jobs:
                   if os.path.exists(p):
                       with open(p, "w", encoding="utf-8") as f:
                           f.write(clean_adaptive)
-                      print(f"Overrode flavor adaptive icon: {p}")
+                      print(f"[AdaptiveIcon] Overrode: {p}")
 
-          # 替换通知栏小图标（去掉原有猫咪轮廓）
-          clean_notif = "\n".join(line.lstrip() for line in notif_xml.strip().splitlines()) + "\n"
+          # --- 4) 替换通知栏小图标 ---
+          clean_notif = clean_xml(notif_xml)
           for p in glob.glob("**/res/drawable*/ic_logo_service.xml", recursive=True):
               with open(p, "w", encoding="utf-8") as f:
                   f.write(clean_notif)
-              print(f"Replaced notification icon: {p}")
+              print(f"[NotifIcon] Replaced: {p}")
 
-          # 替换软件内部首页与“关于”弹窗中的 M 猫咪图标
-          clean_inapp = "\n".join(line.lstrip() for line in inapp_logo_xml.strip().splitlines()) + "\n"
-          for pattern in ("**/res/drawable*/ic_clash.xml", "**/res/drawable*/ic_meta.xml"):
-              for p in glob.glob(pattern, recursive=True):
+          # --- 5) 自动定位首页 (design_main.xml) 与关于弹窗 (design_about.xml / dialog_about.xml) 引用的 Logo 并替换 ---
+          clean_inapp = clean_xml(inapp_logo_xml)
+          logo_drawable_names = set()
+          for layout_path in glob.glob("**/res/layout*/*about*.xml", recursive=True) + glob.glob("**/res/layout*/design_main.xml", recursive=True):
+              with open(layout_path, "r", encoding="utf-8") as f:
+                  txt = f.read()
+              if "about" in os.path.basename(layout_path).lower():
+                  for m in re.finditer(r'@(?:drawable|mipmap)/([a-zA-Z0-9_]+)', txt):
+                      logo_drawable_names.add(m.group(1))
+              else:
+                  # design_main.xml 中位于 application_name 之前的第一个 ImageView / View 图标
+                  head = txt.split("application_name")[0] if "application_name" in txt else txt[:1500]
+                  for m in re.finditer(r'@(?:drawable|mipmap)/([a-zA-Z0-9_]+)', head):
+                      logo_drawable_names.add(m.group(1))
+
+          print(f"[InAppLogo] Detected layout logo refs: {sorted(logo_drawable_names)}")
+          # 排除通用背景与系统图标，仅替换真正的 Logo Drawable
+          for res_name in sorted(logo_drawable_names):
+              if res_name in ("ic_launcher", "ic_launcher_round", "ic_logo_service"):
+                  continue
+              for p in glob.glob(f"**/res/drawable*/{res_name}.xml", recursive=True):
                   with open(p, "w", encoding="utf-8") as f:
                       f.write(clean_inapp)
-                  print(f"Replaced in-app logo: {p}")
+                  print(f"[InAppLogo] Replaced XML: {p}")
 
-          # 生成传统 PNG 图标（供系统安装器预览与旧版桌面使用）
+          # --- 6) 生成传统 PNG 图标（供安装器预览及旧版桌面使用） ---
           svg_square = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
             <rect width="108" height="108" rx="24" fill="#1A73E8"/>
             <path d="M37,54 A17,17 0 0,1 67,43" stroke="#FFFFFF" stroke-width="5.5" stroke-linecap="round" fill="none"/>
@@ -241,6 +270,11 @@ jobs:
               "mipmap-xhdpi": 96,
               "mipmap-xxhdpi": 144,
               "mipmap-xxxhdpi": 192,
+              "drawable-mdpi": 48,
+              "drawable-hdpi": 72,
+              "drawable-xhdpi": 96,
+              "drawable-xxhdpi": 144,
+              "drawable-xxxhdpi": 192,
           }
           for png_path in glob.glob("**/res/mipmap-*/ic_launcher*.png", recursive=True):
               parent = os.path.basename(os.path.dirname(png_path))
@@ -250,7 +284,20 @@ jobs:
                   ["rsvg-convert", "-w", str(size), "-h", str(size), src_svg, "-o", png_path],
                   check=True,
               )
-              print(f"Replaced legacy PNG: {png_path} ({size}x{size})")
+              print(f"[PNG] Replaced: {png_path} ({size}x{size})")
+
+          # 若首页/关于页引用的 Logo 是 PNG/WebP，同样用 rsvg-convert 覆盖
+          for res_name in sorted(logo_drawable_names):
+              if res_name in ("ic_launcher", "ic_launcher_round", "ic_logo_service"):
+                  continue
+              for png_path in glob.glob(f"**/res/drawable*/{res_name}.png", recursive=True):
+                  parent = os.path.basename(os.path.dirname(png_path))
+                  size = dpi_sizes.get(parent, 192)
+                  subprocess.run(
+                      ["rsvg-convert", "-w", str(size), "-h", str(size), "/tmp/icon_rd.svg", "-o", png_path],
+                      check=True,
+                  )
+                  print(f"[InAppLogo] Replaced PNG: {png_path} ({size}x{size})")
           PYEOF
 
       - name: Signing properties
