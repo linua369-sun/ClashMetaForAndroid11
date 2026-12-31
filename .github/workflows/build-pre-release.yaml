@@ -5,13 +5,16 @@ on:
     branches:
       - main
 
+permissions:
+  contents: write
+
 jobs:
   BuildPreRelease:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v6
-      
+
       - name: Checkout submodules
         run: git submodule update --init --recursive --force
 
@@ -46,30 +49,45 @@ jobs:
 
       - name: Update CA
         run: |
-          sudo apt-get update && sudo apt-get install ca-certificates
+          sudo apt-get update && sudo apt-get install -y ca-certificates
           sudo update-ca-certificates
           cp -f /etc/ssl/certs/ca-certificates.crt core/src/foss/golang/clash/component/ca/ca-certificates.crt
 
+      - name: Custom Package Name
+        run: |
+          echo "custom.application.id=com.utilhub.netribts" >> local.properties
+          echo "remove.suffix=true" >> local.properties
+
       - name: Signing properties
         env:
-          SIGNING_STORE_PASSWORD: ${{ secrets.SIGNING_STORE_PASSWORD }}
-          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          MY_KEYSTORE_B64: ${{ secrets.MY_KEYSTORE_B64 }}
+          MY_STORE_PWD: ${{ secrets.MY_STORE_PWD }}
+          MY_KEY_ALIAS: ${{ secrets.MY_KEY_ALIAS }}
+          MY_KEY_PWD: ${{ secrets.MY_KEY_PWD }}
         run: |
-          touch signing.properties
-          echo keystore.password="$SIGNING_STORE_PASSWORD" > signing.properties
-          echo key.alias="$SIGNING_KEY_ALIAS" >> signing.properties
-          echo key.password="$SIGNING_KEY_PASSWORD" >> signing.properties
-            
-          echo "cat signing.properties"
-          cat signing.properties
+          echo "$MY_KEYSTORE_B64" | tr -d '\n\r ' | base64 -d > my.jks
+          cp my.jks release.keystore
+          {
+            echo "keystore.path=my.jks"
+            echo "keystore.password=$MY_STORE_PWD"
+            echo "key.alias=$MY_KEY_ALIAS"
+            echo "key.password=$MY_KEY_PWD"
+          } > signing.properties
 
       - name: Pre-release Build
         if: success()
         run: ./gradlew --no-daemon app:assembleAlphaRelease
 
+      - name: Upload APK Artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cmfa-custom-apk
+          path: app/build/outputs/apk/alpha/release/*.apk
+
       # Delete old Prerelease-alpha
       - uses: dev-drprasad/delete-tag-and-release@v1.1
+        continue-on-error: true
         with:
           tag_name: Prerelease-alpha
           github_token: ${{ secrets.GITHUB_TOKEN }}
@@ -84,12 +102,9 @@ jobs:
 
       - name: Upload Alpha
         uses: softprops/action-gh-release@v3
-        if: ${{  success() }}
+        if: ${{ success() }}
         with:
           tag_name: Prerelease-alpha
-          files: app/build/outputs/apk/alpha/release/*
+          files: app/build/outputs/apk/alpha/release/*.apk
           prerelease: true
           generate_release_notes: true
-
-      - name: Release Changelog Builder
-        uses: mikepenz/release-changelog-builder-action@v6
