@@ -65,12 +65,12 @@ jobs:
 
           APP_NAME = "NetSync"
 
-          # --- 替换全模块、多语言 strings.xml 中的应用名 ---
+          # --- 替换全模块、多语言 strings.xml 中的应用名（含 alpha / meta 变体后缀） ---
           for path in glob.glob("**/res/values*/strings.xml", recursive=True):
               with open(path, "r", encoding="utf-8") as f:
                   content = f.read()
               new_content = re.sub(
-                  r'(<string\s+name="(?:launch_name|application_name)"[^>]*>).*?(</string>)',
+                  r'(<string\s+name="(?:launch_name|application_name)[a-zA-Z0-9_]*"[^>]*>).*?(</string>)',
                   rf'\g<1>{APP_NAME}\g<2>',
                   content,
                   flags=re.DOTALL,
@@ -123,6 +123,34 @@ jobs:
               <foreground android:drawable="@drawable/ic_custom_launcher_fg" />
               <monochrome android:drawable="@drawable/ic_custom_launcher_fg" />
           </adaptive-icon>
+          """
+
+          # 软件内部首页与“关于”弹窗用的彩色圆形矢量图标（白底/深底均清晰可见）
+          inapp_logo_xml = """<?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="48dp"
+              android:height="48dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:pathData="M54,10 A44,44 0 1,0 54,98 A44,44 0 1,0 54,10 Z"
+                  android:fillColor="#1A73E8" />
+              <path
+                  android:pathData="M37,54 A17,17 0 0,1 67,43"
+                  android:strokeWidth="5.5"
+                  android:strokeColor="#FFFFFF"
+                  android:strokeLineCap="round"
+                  android:fillColor="#00000000" />
+              <path
+                  android:pathData="M71,54 A17,17 0 0,1 41,65"
+                  android:strokeWidth="5.5"
+                  android:strokeColor="#FFFFFF"
+                  android:strokeLineCap="round"
+                  android:fillColor="#00000000" />
+              <path
+                  android:pathData="M54,49.2 A4.8,4.8 0 1,0 54,58.8 A4.8,4.8 0 1,0 54,49.2 Z"
+                  android:fillColor="#FFFFFF" />
+          </vector>
           """
 
           notif_xml = """<?xml version="1.0" encoding="utf-8"?>
@@ -179,6 +207,14 @@ jobs:
               with open(p, "w", encoding="utf-8") as f:
                   f.write(clean_notif)
               print(f"Replaced notification icon: {p}")
+
+          # 替换软件内部首页与“关于”弹窗中的 M 猫咪图标
+          clean_inapp = "\n".join(line.lstrip() for line in inapp_logo_xml.strip().splitlines()) + "\n"
+          for pattern in ("**/res/drawable*/ic_clash.xml", "**/res/drawable*/ic_meta.xml"):
+              for p in glob.glob(pattern, recursive=True):
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.write(clean_inapp)
+                  print(f"Replaced in-app logo: {p}")
 
           # 生成传统 PNG 图标（供系统安装器预览与旧版桌面使用）
           svg_square = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108">
